@@ -1,0 +1,1455 @@
+import { useState, useEffect, useCallback } from "react";
+
+/* ═══════════════════════════════════════════════════════════
+   SECURITY NOTES (for production implementation)
+   ─────────────────────────────────────────────────────────
+   1. Replace all hardcoded data with Supabase API calls
+   2. Use Supabase Auth for all login/register flows (JWT-based)
+   3. Enable Row-Level Security (RLS) on every table:
+      - listings: SELECT only where status = 'approved' (public)
+      - listings: INSERT/UPDATE only where agent_id = auth.uid()
+      - users: SELECT/UPDATE only where id = auth.uid()
+      - admin actions: only via server-side Supabase service key
+   4. Never expose service_role key in frontend code
+   5. Sanitize all user inputs before DB writes
+   6. Use HTTPS everywhere (Vercel enforces this by default)
+   7. Admin panel should be a separate protected Next.js route,
+      not embedded in the client bundle
+   8. Store whatsapp numbers encrypted at rest
+   ─────────────────────────────────────────────────────────
+   TECH STACK (production)
+   ─────────────────────────────────────────────────────────
+   Frontend  : React + Vite → deployed on Vercel
+   Backend   : Supabase (PostgreSQL + Auth + Storage + RLS)
+   Database UI: supabase.com/dashboard → Table Editor / SQL Editor
+   ═══════════════════════════════════════════════════════════ */
+
+/* ─────────────────────────────────────
+   RESPONSIVE HOOK
+───────────────────────────────────── */
+function useBreakpoint() {
+  const [w, setW] = useState(typeof window !== "undefined" ? window.innerWidth : 1024);
+  useEffect(() => {
+    const h = () => setW(window.innerWidth);
+    window.addEventListener("resize", h);
+    return () => window.removeEventListener("resize", h);
+  }, []);
+  return { w, mob: w < 640, tab: w < 1024 };
+}
+
+/* ─────────────────────────────────────
+   INPUT SANITISATION (security)
+───────────────────────────────────── */
+const sanitize = str =>
+  String(str).replace(/[<>'"&]/g, c => ({ "<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;","&":"&amp;" }[c]));
+
+const validatePhone = ph => /^0[789][01]\d{8}$/.test(ph.replace(/\s/g, ""));
+const validatePrice = p  => Number(p) > 0 && Number(p) <= 2000000;
+
+/* ─────────────────────────────────────
+   SEED DATA
+───────────────────────────────────── */
+const SEED_LISTINGS = [
+  { id:1, title:"Self-Contain", price:120000, type:"Self-Contain", area:"Oye Town", address:"Behind FUOYE Main Gate", distance:5, agentName:"Adebayo Johnson", whatsapp:"2348031234567", verified:true, available:true, status:"approved", rooms:3, amenities:["Borehole Water","Prepaid Meter","Tiled Floor","24h Security"], desc:"Clean, well-lit self-contain steps from the main gate. Tiled floors throughout, reliable borehole water and a dedicated prepaid meter. Quiet gated compound — ideal for focused students.", hue:"160,210,190" },
+  { id:2, title:"Single Room", price:55000, type:"Single Room", area:"Ikole Road", address:"No. 12, Ikole Road", distance:10, agentName:"Nkechi Obi", whatsapp:"2348056789012", verified:true, available:true, status:"approved", rooms:5, amenities:["Borehole Water","Shared Kitchen"], desc:"Affordable single room in a peaceful student compound. Shared bathroom and kitchen. Great first home for new students coming into Oye-Ekiti.", hue:"220,195,160" },
+  { id:3, title:"Room & Parlour", price:185000, type:"Room & Parlour", area:"Oye Town", address:"Opposite First Bank, Oye", distance:8, agentName:"Chukwuemeka Okafor", whatsapp:"2348078901234", verified:true, available:true, status:"approved", rooms:2, amenities:["Furnished","Prepaid Meter","24h Security","Borehole Water"], desc:"Spacious room and parlour with modern finishing, tiled floors, and 24-hour gate security. Located on a quiet residential street.", hue:"185,200,230" },
+  { id:4, title:"Shared Flat", price:42000, type:"Shared", area:"Iye-Ekiti", address:"Iye-Ekiti Junction", distance:15, agentName:"Adeola Fashola", whatsapp:"2348023456789", verified:false, available:true, status:"approved", rooms:6, amenities:["Borehole Water","Shared Kitchen"], desc:"Budget shared flat popular with freshers. Common kitchen, shared bathroom, lively compound. Great if you enjoy living among fellow FUOYE students.", hue:"200,185,225" },
+  { id:5, title:"Furnished Self-Contain", price:160000, type:"Self-Contain", area:"Oye Town", address:"Sunshine Estate", distance:7, agentName:"Tunde Fashola", whatsapp:"2348099887766", verified:true, available:false, status:"approved", rooms:2, amenities:["Furnished","Borehole Water","Prepaid Meter","24h Security"], desc:"Fully furnished self-contain in a private estate. Comes with bed frame, wardrobe, reading table and curtains. Serene and secure environment.", hue:"230,210,170" },
+  { id:6, title:"Mini Flat", price:200000, type:"Room & Parlour", area:"Ikole Road", address:"Beside GTBank, Ikole Road", distance:12, agentName:"Bamidele Adeyemi", whatsapp:"2348011223344", verified:true, available:true, status:"approved", rooms:1, amenities:["Tiled Floor","Prepaid Meter","24h Security","Borehole Water"], desc:"Newly finished mini-flat with excellent interior work. Wide rooms, great ventilation and ample storage. Ideal for postgraduate or final-year students.", hue:"170,215,200" },
+  { id:7, title:"New Self-Contain", price:135000, type:"Self-Contain", area:"Oye Town", address:"Peace Estate, Oye", distance:9, agentName:"Funke Adeleke", whatsapp:"2348077665544", verified:false, available:true, status:"pending", rooms:2, amenities:["Prepaid Meter","Tiled Floor"], desc:"Newly built self-contain in a serene estate. Tiled throughout, prepaid meter, constant water. Ready for occupancy.", hue:"190,220,210" },
+  { id:8, title:"Budget Single Room", price:38000, type:"Single Room", area:"Ikole Road", address:"No. 7, Oye-Ikole Road", distance:13, agentName:"Segun Bello", whatsapp:"2348055443322", verified:false, available:true, status:"pending", rooms:4, amenities:["Borehole Water"], desc:"Very affordable single room for students on a tight budget. Shared facilities, borehole water available.", hue:"215,200,175" },
+];
+
+const SEED_USERS = [
+  { id:"u1",  name:"Adebayo Johnson",      phone:"08031234567", role:"agent",   joined:"Jan 2025", listings:2 },
+  { id:"u2",  name:"Nkechi Obi",            phone:"08056789012", role:"agent",   joined:"Feb 2025", listings:1 },
+  { id:"u3",  name:"Chukwuemeka Okafor",    phone:"08078901234", role:"agent",   joined:"Nov 2024", listings:1 },
+  { id:"u4",  name:"Adeola Fashola",         phone:"08023456789", role:"agent",   joined:"Mar 2025", listings:1 },
+  { id:"u5",  name:"Tunde Fashola",          phone:"08099887766", role:"agent",   joined:"Dec 2024", listings:1 },
+  { id:"u6",  name:"Bamidele Adeyemi",       phone:"08011223344", role:"agent",   joined:"Oct 2024", listings:1 },
+  { id:"u7",  name:"Funke Adeleke",          phone:"08077665544", role:"agent",   joined:"May 2025", listings:1 },
+  { id:"u8",  name:"Segun Bello",            phone:"08055443322", role:"agent",   joined:"May 2025", listings:1 },
+  { id:"u9",  name:"Chidi Okeke",            phone:"08012345678", role:"student", joined:"Apr 2025", listings:0 },
+  { id:"u10", name:"Amaka Nwosu",            phone:"08087654321", role:"student", joined:"Apr 2025", listings:0 },
+  { id:"u11", name:"Ibrahim Musa",           phone:"08065432109", role:"student", joined:"May 2025", listings:0 },
+];
+
+const TYPES        = ["All","Self-Contain","Single Room","Room & Parlour","Shared"];
+const AMENITY_LIST = ["Furnished","Borehole Water","Prepaid Meter","24h Security","Shared Kitchen","Tiled Floor"];
+const HUES         = ["160,210,190","220,195,160","185,200,230","200,185,225","230,210,170","170,215,200"];
+
+const fmtPrice = n => `₦${Number(n).toLocaleString()}`;
+const buildWaUrl = l => {
+  const msg = encodeURIComponent(
+    `Hello ${sanitize(l.agentName)}! I found your listing on CampusHome.\n\n` +
+    `*Property:* ${sanitize(l.title)}\n` +
+    `*Type:* ${l.type}\n` +
+    `*Location:* ${sanitize(l.address)}, ${l.area}\n` +
+    `*Rent:* ${fmtPrice(l.price)}/year\n\n` +
+    `I would like to schedule a viewing. When are you available?`
+  );
+  return `https://wa.me/${l.whatsapp}?text=${msg}`;
+};
+
+/* ─────────────────────────────────────
+   DESIGN TOKENS
+───────────────────────────────────── */
+const D = {
+  bg:"#FAFAF7", white:"#FFFFFF", surface:"#F4F3EF",
+  ink:"#141414", body:"#3A3A3A", muted:"#737373", faint:"#A3A3A3",
+  brand:"#141414", amber:"#F0A500", amberD:"#C97F00", amberBg:"#FEF6E0",
+  line:"#E8E6E1", lineH:"#C8C5BF",
+  greenBg:"#E8F5EE", greenTx:"#1C6B3A",
+  redBg:"#FBE8E8", redTx:"#B91C1C",
+  blueBg:"#EBF0FE", blueTx:"#1D4ED8",
+  r:8, rL:14,
+  font:"'Instrument Sans', system-ui, -apple-system, sans-serif",
+};
+
+/* ─────────────────────────────────────
+   GLOBAL CSS  (responsive via media queries)
+───────────────────────────────────── */
+const GCSS = `
+  @import url('https://fonts.googleapis.com/css2?family=Instrument+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap');
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { font-family: 'Instrument Sans', system-ui, sans-serif; background: #FAFAF7; color: #141414; overflow-x: hidden; }
+  button, input, select, textarea { font-family: inherit; -webkit-appearance: none; }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: #141414 !important; box-shadow: 0 0 0 3px rgba(20,20,20,0.08); }
+  ::placeholder { color: #A3A3A3; }
+  ::-webkit-scrollbar { width: 4px; }
+  ::-webkit-scrollbar-thumb { background: #D4D2CE; border-radius: 4px; }
+  a { text-decoration: none; color: inherit; }
+  img { max-width: 100%; }
+
+  /* ── Layout helpers ── */
+  .ch-page   { padding: 0 5%; }
+  .ch-wide   { max-width: 1060px; margin: 0 auto; }
+  .ch-mid    { max-width: 780px;  margin: 0 auto; }
+  .ch-narrow { max-width: 540px;  margin: 0 auto; }
+  .ch-auth   { max-width: 420px;  margin: 0 auto; }
+
+  /* ── Grid ── */
+  .grid-4 { display: grid; grid-template-columns: repeat(4,1fr); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3,1fr); gap: 14px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2,1fr); gap: 14px; }
+  .grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px,1fr)); gap: 20px; }
+  .grid-stats { display: grid; grid-template-columns: repeat(4,1fr); gap: 12px; }
+  .detail-layout { display: grid; grid-template-columns: 1fr 290px; gap: 28px; align-items: start; }
+
+  /* ── Feature grid ── */
+  .feat-grid { display: grid; grid-template-columns: repeat(3,1fr); border: 1px solid #E8E6E1; border-radius: 14px; overflow: hidden; }
+  .feat-cell { padding: 26px 22px; background: #fff; border-right: 1px solid #E8E6E1; }
+  .feat-cell:last-child { border-right: none; }
+
+  /* ── Nav ── */
+  .nav-links { display: flex; gap: 2px; position: absolute; left: 50%; transform: translateX(-50%); }
+  .mob-nav-links { display: none; }
+
+  /* ── Stats strip ── */
+  .stat-strip { display: flex; justify-content: center; flex-wrap: nowrap; }
+  .stat-item  { flex: 1; text-align: center; max-width: 160px; }
+  .stat-item + .stat-item { border-left: 1px solid #E8E6E1; }
+
+  /* ── How-it-works ── */
+  .how-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+  /* ── Admin listing row ── */
+  .admin-row { display: flex; align-items: center; gap: 14px; }
+  .admin-row-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+  /* ─────────────────────────────────
+     TABLET  (< 1024px)
+  ───────────────────────────────── */
+  @media (max-width: 1024px) {
+    .grid-4 { grid-template-columns: repeat(2,1fr); }
+    .grid-stats { grid-template-columns: repeat(2,1fr); }
+    .feat-grid { grid-template-columns: 1fr; }
+    .feat-cell { border-right: none; border-bottom: 1px solid #E8E6E1; }
+    .feat-cell:last-child { border-bottom: none; }
+    .nav-links { display: none; }
+    .detail-layout { grid-template-columns: 1fr; }
+  }
+
+  /* ─────────────────────────────────
+     MOBILE  (< 640px)
+  ───────────────────────────────── */
+  @media (max-width: 640px) {
+    .ch-page   { padding: 0 4%; }
+    .grid-cards { grid-template-columns: 1fr; }
+    .grid-3 { grid-template-columns: 1fr; }
+    .grid-2 { grid-template-columns: 1fr; }
+    .grid-stats { grid-template-columns: 1fr 1fr; }
+    .grid-4 { grid-template-columns: 1fr 1fr; }
+    .how-grid { grid-template-columns: 1fr; }
+    .stat-strip { flex-wrap: wrap; gap: 16px; }
+    .stat-item { flex: none; width: auto; border-left: none !important; }
+    .mob-nav-links { display: flex; }
+    .admin-row { flex-wrap: wrap; }
+    .admin-row-actions { width: 100%; justify-content: flex-end; }
+    .hero-cta { flex-direction: column; align-items: stretch; }
+    .hero-cta button, .hero-cta a { width: 100%; text-align: center; justify-content: center; }
+    .auth-row { flex-direction: column; }
+  }
+`;
+
+/* ─────────────────────────────────────
+   PRIMITIVES
+───────────────────────────────────── */
+function Btn({ children, onClick, v="brand", sz="md", full=false, disabled=false, style={} }) {
+  const pads = { sm:"7px 14px", md:"10px 18px", lg:"13px 26px" };
+  const fonts = { sm:13, md:14, lg:15 };
+  const base = {
+    display:"inline-flex", alignItems:"center", justifyContent:"center", gap:7,
+    padding:pads[sz], fontSize:fonts[sz], fontWeight:600,
+    borderRadius:D.r, border:"1.5px solid transparent",
+    cursor:disabled?"not-allowed":"pointer",
+    opacity:disabled?0.42:1,
+    width:full?"100%":undefined,
+    letterSpacing:"-0.01em",
+    transition:"opacity 0.15s",
+    WebkitTapHighlightColor:"transparent",
+    ...style,
+  };
+  const variants = {
+    brand:   { ...base, background:D.brand,  color:"#fff", borderColor:D.brand },
+    amber:   { ...base, background:D.amber,  color:"#fff", borderColor:D.amber },
+    outline: { ...base, background:"transparent", color:D.brand, borderColor:D.brand },
+    soft:    { ...base, background:D.surface, color:D.ink, borderColor:D.line },
+    ghost:   { ...base, background:"transparent", color:D.muted, borderColor:"transparent", fontWeight:500 },
+    danger:  { ...base, background:D.redBg,  color:D.redTx, borderColor:"#FECACA" },
+    success: { ...base, background:D.greenBg,color:D.greenTx, borderColor:"#BBE4CC" },
+    wa:      { ...base, background:"#25D366",color:"#fff", borderColor:"#25D366", fontWeight:700, fontSize:15 },
+  };
+  return (
+    <button
+      style={variants[v]||variants.brand}
+      onClick={disabled?undefined:onClick}
+      onMouseEnter={e=>{ if(!disabled) e.currentTarget.style.opacity="0.8"; }}
+      onMouseLeave={e=>{ if(!disabled) e.currentTarget.style.opacity="1"; }}
+    >
+      {children}
+    </button>
+  );
+}
+
+const TInput = ({ style={}, ...p }) => (
+  <input style={{ width:"100%", padding:"12px 13px", border:`1.5px solid ${D.line}`, borderRadius:D.r, fontSize:14, color:D.ink, background:D.white, transition:"border-color 0.15s, box-shadow 0.15s", WebkitAppearance:"none", ...style }} {...p}/>
+);
+
+const TSelect = ({ children, style={}, ...p }) => (
+  <div style={{ position:"relative" }}>
+    <select style={{ width:"100%", padding:"12px 36px 12px 13px", border:`1.5px solid ${D.line}`, borderRadius:D.r, fontSize:14, color:D.ink, background:D.white, appearance:"none", WebkitAppearance:"none", cursor:"pointer", ...style }} {...p}>
+      {children}
+    </select>
+    <span style={{ position:"absolute", right:13, top:"50%", transform:"translateY(-50%)", pointerEvents:"none", fontSize:11, color:D.muted }}>▾</span>
+  </div>
+);
+
+const TTextarea = p => (
+  <textarea style={{ width:"100%", padding:"12px 13px", border:`1.5px solid ${D.line}`, borderRadius:D.r, fontSize:14, color:D.ink, background:D.white, resize:"vertical", minHeight:96, lineHeight:1.6, WebkitAppearance:"none" }} {...p}/>
+);
+
+function FG({ label, hint, children }) {
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:5 }}>
+      <label style={{ fontSize:12, fontWeight:600, color:D.muted, letterSpacing:"0.05em", textTransform:"uppercase" }}>{label}</label>
+      {children}
+      {hint && <span style={{ fontSize:12, color:D.faint, lineHeight:1.5 }}>{hint}</span>}
+    </div>
+  );
+}
+
+function PwdInput({ label, value, onChange, placeholder="At least 6 characters", hint }) {
+  const [show, setShow] = useState(false);
+  return (
+    <FG label={label} hint={hint}>
+      <div style={{ position:"relative" }}>
+        <TInput type={show?"text":"password"} placeholder={placeholder} value={value} onChange={onChange} style={{ paddingRight:56 }}/>
+        <button onClick={()=>setShow(s=>!s)} type="button" style={{ position:"absolute", right:12, top:"50%", transform:"translateY(-50%)", background:"none", border:"none", cursor:"pointer", fontSize:12, fontWeight:600, color:D.muted, padding:"4px 6px" }}>
+          {show?"Hide":"Show"}
+        </button>
+      </div>
+    </FG>
+  );
+}
+
+function Tag({ children, c="default", sm=true }) {
+  const sz = sm ? { p:"3px 8px", fs:11 } : { p:"5px 12px", fs:12 };
+  const map = { default:[D.surface,D.muted], green:[D.greenBg,D.greenTx], red:[D.redBg,D.redTx], amber:[D.amberBg,D.amberD], blue:[D.blueBg,D.blueTx], dark:["#1C1C1C","#fff"] };
+  const [bg,tx] = map[c]||map.default;
+  return <span style={{ display:"inline-block", padding:sz.p, borderRadius:5, background:bg, color:tx, fontSize:sz.fs, fontWeight:700, letterSpacing:"0.02em", whiteSpace:"nowrap" }}>{children}</span>;
+}
+
+const ErrMsg = ({ msg }) => msg
+  ? <div style={{ padding:"10px 14px", background:D.redBg, color:D.redTx, borderRadius:D.r, fontSize:13, fontWeight:500, lineHeight:1.5 }}>{msg}</div>
+  : null;
+
+const HR = ({ my=24 }) => <div style={{ height:1, background:D.line, margin:`${my}px 0` }}/>;
+
+/* Logo — always calls onHome which navigates to public homepage */
+function Logo({ onHome, size="md" }) {
+  const sz = { sm:{ h:30,f:15 }, md:{ h:36,f:18 }, lg:{ h:46,f:22 } }[size];
+  return (
+    <div
+      onClick={onHome}
+      role="button"
+      aria-label="Go to homepage"
+      style={{ display:"flex", alignItems:"center", gap:9, cursor:"pointer", userSelect:"none", WebkitTapHighlightColor:"transparent" }}
+    >
+      <div style={{ width:sz.h, height:sz.h, background:D.brand, borderRadius:10, display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>
+        <span style={{ color:"#fff", fontSize:sz.h*0.46, fontWeight:700, fontStyle:"italic", letterSpacing:"-1px", lineHeight:1 }}>C</span>
+      </div>
+      <span style={{ fontSize:sz.f, fontWeight:700, color:D.ink, letterSpacing:"-0.3px" }}>
+        Campus<span style={{ color:D.amber }}>Home</span>
+      </span>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   HOMEPAGE
+═══════════════════════════════════════════════════════════ */
+function Homepage({ onStudent, onLandlord, onLogin, onHome }) {
+  const [activeTab, setActiveTab] = useState(0);
+  const { mob, tab } = useBreakpoint();
+
+  const ptypes = [
+    { l:"Single Room",    from:"₦35k", sub:"Shared facilities" },
+    { l:"Self-Contain",   from:"₦80k", sub:"Private bathroom & kitchen" },
+    { l:"Room & Parlour", from:"₦140k",sub:"Extra living space" },
+    { l:"Shared Flat",    from:"₦30k", sub:"Split with flatmates" },
+  ];
+
+  const features = [
+    { n:"1", h:"Browse verified listings", b:"Every landlord goes through a review. No fake listings, no ghost agents." },
+    { n:"2", h:"Direct WhatsApp contact",  b:"One tap sends a pre-written message with property details and a scheduling request." },
+    { n:"3", h:"Free for everyone, always",b:"No subscription, no listing fee, no commission. CampusHome earns trust, not money." },
+  ];
+
+  const steps = [
+    { n:"1", h:"Create an account",          b:"Just your name and phone number. Under 60 seconds." },
+    { n:"2", h:"Browse and filter listings", b:"By price, distance from campus, property type and amenities." },
+    { n:"3", h:"Chat directly on WhatsApp",  b:"One tap, pre-written message, straight to the landlord." },
+  ];
+
+  return (
+    <div style={{ fontFamily:D.font, color:D.ink, background:D.white }}>
+
+      {/* NAV */}
+      <nav style={{ height:60, display:"flex", alignItems:"center", justifyContent:"space-between", padding:"0 5%", borderBottom:`1px solid ${D.line}`, position:"sticky", top:0, background:"rgba(255,255,255,0.97)", backdropFilter:"blur(10px)", zIndex:100, gap:12, boxSizing:"border-box" }}>
+        <Logo onHome={onHome} />
+        <div style={{ display:"flex", gap:8, alignItems:"center", flexShrink:0 }}>
+          <Btn v="ghost" sz="sm" onClick={onLogin}>Sign in</Btn>
+          <Btn v="brand" sz="sm" onClick={onStudent}>{mob?"Start":"Get started"}</Btn>
+        </div>
+      </nav>
+
+      {/* HERO */}
+      <section style={{ background:D.white, padding:mob?"3.5rem 5% 3rem":"5rem 6% 4.5rem", borderBottom:`1px solid ${D.line}` }}>
+        <div style={{ maxWidth:800, margin:"0 auto", textAlign:"center" }}>
+          <div style={{ display:"inline-flex", alignItems:"center", gap:8, background:D.amberBg, borderRadius:30, padding:"5px 14px", marginBottom:24 }}>
+            <div style={{ width:7, height:7, borderRadius:"50%", background:D.amber }}/>
+            <span style={{ fontSize:11, fontWeight:600, color:D.amberD, letterSpacing:"0.05em", textTransform:"uppercase" }}>Built for FUOYE · Oye-Ekiti</span>
+          </div>
+
+          <h1 style={{ fontSize:mob?"2rem":tab?"2.8rem":"3.8rem", fontWeight:700, lineHeight:1.08, letterSpacing:"-1.5px", color:D.ink, marginBottom:20 }}>
+            Find your home<br/>
+            <span style={{ color:D.amber }}>near campus</span> — verified.
+          </h1>
+
+          <p style={{ fontSize:mob?15:17, color:D.muted, lineHeight:1.7, maxWidth:520, margin:"0 auto 36px" }}>
+            Real listings from real landlords around Oye-Ekiti. No agents. No hidden fees. Contact landlords directly on WhatsApp.
+          </p>
+
+          <div style={{ display:"flex", gap:10, justifyContent:"center", flexWrap:"wrap", flexDirection:mob?"column":"row", alignItems:"center" }}>
+            <Btn v="brand" sz={mob?"md":"lg"} onClick={onStudent} style={mob?{width:"100%"}:{}}>Find a room now</Btn>
+            <Btn v="outline" sz={mob?"md":"lg"} onClick={onLandlord} style={mob?{width:"100%"}:{}}>List your property</Btn>
+          </div>
+
+          {/* Stats */}
+          <div style={{ display:"flex", justifyContent:"center", flexWrap:mob?"wrap":"nowrap", gap:mob?24:0, marginTop:48, borderTop:`1px solid ${D.line}`, paddingTop:32 }}>
+            {[["500+","Students housed"],["120+","Active listings"],["100%","Free forever"]].map(([n,l],i)=>(
+              <div key={l} style={{ flex:mob?undefined:1, textAlign:"center", maxWidth:mob?undefined:160, borderRight:!mob&&i<2?`1px solid ${D.line}`:"none", padding:"0 24px" }}>
+                <div style={{ fontSize:mob?22:28, fontWeight:700, color:D.ink, letterSpacing:"-1px" }}>{n}</div>
+                <div style={{ fontSize:13, color:D.muted, marginTop:4 }}>{l}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* PROPERTY TYPES */}
+      <section style={{ background:D.bg, padding:mob?"3rem 5%":"4.5rem 6%", borderBottom:`1px solid ${D.line}` }}>
+        <div style={{ maxWidth:960, margin:"0 auto" }}>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-end", marginBottom:26, flexWrap:"wrap", gap:10 }}>
+            <div>
+              <h2 style={{ fontSize:mob?18:22, fontWeight:700, letterSpacing:"-0.5px", marginBottom:5 }}>What are you looking for?</h2>
+              <p style={{ fontSize:13, color:D.muted }}>Every budget, every preference.</p>
+            </div>
+            <Btn v="ghost" sz="sm" onClick={onStudent} style={{ color:D.amber, fontWeight:600 }}>Browse all →</Btn>
+          </div>
+          <div style={{ display:"grid", gridTemplateColumns:mob?"1fr 1fr":tab?"1fr 1fr":"repeat(4,1fr)", gap:12 }}>
+            {ptypes.map(p=>(
+              <div key={p.l} onClick={onStudent}
+                style={{ background:D.white, border:`1.5px solid ${D.line}`, borderRadius:D.rL, padding:"20px 18px", cursor:"pointer", transition:"all 0.18s", WebkitTapHighlightColor:"transparent" }}
+                onMouseEnter={e=>{e.currentTarget.style.borderColor=D.brand;e.currentTarget.style.transform="translateY(-2px)";e.currentTarget.style.boxShadow="0 8px 24px rgba(0,0,0,0.08)";}}
+                onMouseLeave={e=>{e.currentTarget.style.borderColor=D.line;e.currentTarget.style.transform="";e.currentTarget.style.boxShadow="";}}>
+                <div style={{ fontWeight:700, fontSize:14, color:D.ink, marginBottom:4 }}>{p.l}</div>
+                <div style={{ fontSize:14, fontWeight:700, color:D.amber, marginBottom:3 }}>From {p.from}/yr</div>
+                <div style={{ fontSize:12, color:D.muted }}>{p.sub}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* WHY + HOW */}
+      <section style={{ background:D.white, padding:mob?"3rem 5%":"4.5rem 6%", borderBottom:`1px solid ${D.line}` }}>
+        <div style={{ maxWidth:960, margin:"0 auto" }}>
+          <div style={{ display:"flex", gap:4, background:D.line, borderRadius:8, padding:3, width:"fit-content", marginBottom:32 }}>
+            {["For Students","For Landlords"].map((t,i)=>(
+              <button key={t} onClick={()=>setActiveTab(i)} style={{ padding:"8px 18px", borderRadius:6, border:"none", cursor:"pointer", fontWeight:600, fontSize:13, background:activeTab===i?D.white:"transparent", color:activeTab===i?D.ink:D.muted, transition:"all 0.18s", boxShadow:activeTab===i?"0 1px 4px rgba(0,0,0,0.08)":"none", WebkitTapHighlightColor:"transparent" }}>{t}</button>
+            ))}
+          </div>
+
+          {activeTab===0 && (
+            <>
+              <div style={{ display:"grid", gridTemplateColumns:mob?"1fr":tab?"1fr":"repeat(3,1fr)", border:`1px solid ${D.line}`, borderRadius:D.rL, overflow:"hidden", marginBottom:36 }}>
+                {features.map((f,i)=>(
+                  <div key={f.h} style={{ padding:"26px 22px", background:D.white, borderRight:!mob&&i<2?`1px solid ${D.line}`:"none", borderBottom:mob&&i<2?`1px solid ${D.line}`:"none" }}>
+                    <div style={{ width:34, height:34, background:D.amberBg, borderRadius:7, display:"flex", alignItems:"center", justifyContent:"center", marginBottom:14, fontWeight:700, fontSize:14, color:D.amber }}>{f.n}</div>
+                    <div style={{ fontWeight:700, fontSize:15, color:D.ink, marginBottom:7, lineHeight:1.3 }}>{f.h}</div>
+                    <div style={{ fontSize:13, color:D.muted, lineHeight:1.7 }}>{f.b}</div>
+                  </div>
+                ))}
+              </div>
+              <h3 style={{ fontSize:mob?16:18, fontWeight:700, letterSpacing:"-0.3px", marginBottom:24 }}>How it works</h3>
+              <div style={{ display:"flex", flexDirection:"column", gap:0 }}>
+                {steps.map((s,i)=>(
+                  <div key={s.n} style={{ display:"flex", gap:18, paddingBottom:i<steps.length-1?26:0, position:"relative" }}>
+                    {i<steps.length-1&&<div style={{ position:"absolute", left:17, top:36, width:2, bottom:0, background:D.line }}/>}
+                    <div style={{ width:36, height:36, borderRadius:"50%", background:D.brand, color:"#fff", display:"flex", alignItems:"center", justifyContent:"center", fontWeight:700, fontSize:14, flexShrink:0, zIndex:1 }}>{s.n}</div>
+                    <div style={{ paddingTop:5 }}>
+                      <div style={{ fontWeight:700, fontSize:15, color:D.ink, marginBottom:4 }}>{s.h}</div>
+                      <div style={{ fontSize:13, color:D.muted, lineHeight:1.7 }}>{s.b}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {activeTab===1 && (
+            <div style={{ display:"grid", gridTemplateColumns:mob?"1fr":"1fr 1fr", gap:12 }}>
+              {[
+                { h:"List for free", b:"No fees, no subscriptions. Post your property and start receiving inquiries from FUOYE students." },
+                { h:"Students message you on WhatsApp", b:"Inquiries go straight to your WhatsApp. You control every conversation." },
+                { h:"Simple dashboard", b:"Update availability, edit your listing and manage all your properties from one screen." },
+                { h:"Reach the right people", b:"CampusHome is exclusively for FUOYE. Every student browsing is a potential tenant." },
+              ].map(c=>(
+                <div key={c.h} style={{ background:D.bg, border:`1px solid ${D.line}`, borderRadius:D.rL, padding:"20px 18px" }}>
+                  <div style={{ fontWeight:700, fontSize:15, color:D.ink, marginBottom:7 }}>{c.h}</div>
+                  <div style={{ fontSize:13, color:D.muted, lineHeight:1.7 }}>{c.b}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* CTA BANNER */}
+      <section style={{ background:D.brand, padding:mob?"3.5rem 5%":"5rem 6%" }}>
+        <div style={{ maxWidth:560, margin:"0 auto", textAlign:"center" }}>
+          <h2 style={{ fontSize:mob?"1.6rem":"2.4rem", fontWeight:700, color:"#fff", letterSpacing:"-0.6px", marginBottom:12, lineHeight:1.15 }}>
+            Ready to find your place near FUOYE?
+          </h2>
+          <p style={{ fontSize:14, color:"rgba(255,255,255,0.6)", marginBottom:32, lineHeight:1.7 }}>
+            Takes less than a minute. Free for every FUOYE student — forever.
+          </p>
+          <div style={{ display:"flex", gap:10, justifyContent:"center", flexWrap:"wrap", flexDirection:mob?"column":"row", alignItems:"center" }}>
+            <Btn v="amber" sz={mob?"md":"lg"} onClick={onStudent} style={mob?{width:"100%"}:{}}>Create free account</Btn>
+            <button onClick={onLandlord} style={{ padding:mob?"10px 18px":"13px 22px", background:"transparent", border:"1.5px solid rgba(255,255,255,0.3)", borderRadius:D.r, color:"rgba(255,255,255,0.75)", fontSize:mob?14:15, fontWeight:600, cursor:"pointer", WebkitTapHighlightColor:"transparent", width:mob?"100%":undefined }}
+              onMouseEnter={e=>{e.currentTarget.style.borderColor="rgba(255,255,255,0.7)";e.currentTarget.style.color="#fff";}}
+              onMouseLeave={e=>{e.currentTarget.style.borderColor="rgba(255,255,255,0.3)";e.currentTarget.style.color="rgba(255,255,255,0.75)";}}>
+              I'm a landlord →
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <footer style={{ background:D.white, borderTop:`1px solid ${D.line}`, padding:`1.5rem 5%`, display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:10 }}>
+        <Logo onHome={onHome} size="sm"/>
+        <span style={{ fontSize:12, color:D.faint }}>© 2025 CampusHome · Free for FUOYE students · Oye-Ekiti</span>
+      </footer>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   AUTH SCREENS
+═══════════════════════════════════════════════════════════ */
+function AuthShell({ children, onHome }) {
+  return (
+    <div style={{ minHeight:"100vh", background:D.bg, display:"flex", flexDirection:"column", fontFamily:D.font }}>
+      <div style={{ padding:"18px 5%", borderBottom:`1px solid ${D.line}`, background:D.white }}>
+        <Logo onHome={onHome} size="sm"/>
+      </div>
+      <div style={{ flex:1, display:"flex", alignItems:"center", justifyContent:"center", padding:"2rem 5%" }}>
+        <div style={{ width:"100%", maxWidth:420, margin:"0 auto" }}>
+          <div style={{ background:D.white, borderRadius:D.rL, border:`1px solid ${D.line}`, padding:"28px 26px", boxShadow:"0 2px 20px rgba(0,0,0,0.06)" }}>
+            {children}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RoleScreen({ onSelect, onHome }) {
+  return (
+    <AuthShell onHome={onHome}>
+      <h2 style={{ fontSize:21, fontWeight:700, color:D.ink, letterSpacing:"-0.4px", marginBottom:4 }}>Welcome to CampusHome</h2>
+      <p style={{ fontSize:13, color:D.muted, marginBottom:22, lineHeight:1.5 }}>Choose your role to get started.</p>
+      <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+        {[
+          { k:"student", l:"I am a student",          s:"Browse listings and contact landlords directly" },
+          { k:"agent",   l:"I am a landlord / agent", s:"List properties and receive inquiries" },
+        ].map(r=>(
+          <button key={r.k} onClick={()=>onSelect(r.k)}
+            style={{ background:D.white, border:`1.5px solid ${D.line}`, borderRadius:D.rL, padding:"15px 17px", cursor:"pointer", textAlign:"left", display:"flex", justifyContent:"space-between", alignItems:"center", transition:"all 0.15s", WebkitTapHighlightColor:"transparent" }}
+            onMouseEnter={e=>{e.currentTarget.style.borderColor=D.brand;e.currentTarget.style.background=D.bg;}}
+            onMouseLeave={e=>{e.currentTarget.style.borderColor=D.line;e.currentTarget.style.background=D.white;}}>
+            <div>
+              <div style={{ fontWeight:700, fontSize:15, color:D.ink, marginBottom:3 }}>{r.l}</div>
+              <div style={{ fontSize:12, color:D.muted }}>{r.s}</div>
+            </div>
+            <span style={{ fontSize:18, color:D.faint }}>→</span>
+          </button>
+        ))}
+      </div>
+      <div style={{ marginTop:20, textAlign:"center" }}>
+        <span style={{ fontSize:13, color:D.faint }}>Already have an account? </span>
+        <button onClick={()=>onSelect("login")} style={{ background:"none", border:"none", color:D.amber, fontWeight:700, fontSize:13, cursor:"pointer" }}>Sign in</button>
+      </div>
+    </AuthShell>
+  );
+}
+
+function StudentRegister({ onDone, onBack, onHome }) {
+  const [f, setF] = useState({ name:"", phone:"", pwd:"", pwd2:"" });
+  const [err, setErr] = useState("");
+  const s = k => e => setF(p=>({...p,[k]:e.target.value}));
+  const go = () => {
+    const name = f.name.trim();
+    if (!name||!f.phone||!f.pwd||!f.pwd2) return setErr("All fields are required.");
+    if (!validatePhone(f.phone)) return setErr("Enter a valid 11-digit Nigerian phone number (e.g. 08012345678).");
+    if (f.pwd.length<6) return setErr("Password must be at least 6 characters.");
+    if (f.pwd!==f.pwd2) return setErr("Passwords do not match.");
+    setErr("");
+    onDone({ name:sanitize(name), phone:f.phone, role:"student" });
+  };
+  return (
+    <AuthShell onHome={onHome}>
+      <button onClick={onBack} style={{ background:"none", border:"none", color:D.muted, fontSize:13, fontWeight:600, cursor:"pointer", marginBottom:18, padding:0 }}>← Back</button>
+      <h2 style={{ fontSize:21, fontWeight:700, color:D.ink, letterSpacing:"-0.4px", marginBottom:4 }}>Create your account</h2>
+      <p style={{ fontSize:13, color:D.muted, marginBottom:22 }}>Browse and contact landlords for free — forever.</p>
+      <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+        <FG label="Full Name"><TInput placeholder="e.g. Chidi Okeke" value={f.name} onChange={s("name")} maxLength={80}/></FG>
+        <FG label="Phone Number" hint="Must be a valid 11-digit Nigerian number."><TInput placeholder="e.g. 08012345678" type="tel" value={f.phone} onChange={s("phone")} maxLength={15}/></FG>
+        <PwdInput label="Password" value={f.pwd} onChange={s("pwd")}/>
+        <PwdInput label="Confirm Password" value={f.pwd2} onChange={s("pwd2")} placeholder="Re-enter password"/>
+        <ErrMsg msg={err}/>
+        <Btn v="brand" sz="lg" onClick={go} full>Create Account</Btn>
+        <p style={{ fontSize:12, color:D.faint, textAlign:"center", lineHeight:1.5 }}>By registering you agree to our Terms of Service. Your data is used only to operate CampusHome.</p>
+      </div>
+    </AuthShell>
+  );
+}
+
+function AgentRegister({ onDone, onBack, onHome }) {
+  const [f, setF] = useState({ name:"", phone:"", wa:"", pwd:"", pwd2:"" });
+  const [err, setErr] = useState("");
+  const s = k => e => setF(p=>({...p,[k]:e.target.value}));
+  const go = () => {
+    const name = f.name.trim();
+    if (!name||!f.phone||!f.wa||!f.pwd||!f.pwd2) return setErr("All fields are required.");
+    if (!validatePhone(f.phone)) return setErr("Enter a valid phone number (e.g. 08031234567).");
+    if (!validatePhone(f.wa)) return setErr("Enter a valid WhatsApp number (e.g. 08031234567).");
+    if (f.pwd.length<6) return setErr("Password must be at least 6 characters.");
+    if (f.pwd!==f.pwd2) return setErr("Passwords do not match.");
+    const n = f.wa.replace(/\D/g,"");
+    const waFmt = n.startsWith("0") ? "234"+n.slice(1) : n;
+    onDone({ name:sanitize(name), phone:f.phone, whatsapp:waFmt, role:"agent" });
+  };
+  return (
+    <AuthShell onHome={onHome}>
+      <button onClick={onBack} style={{ background:"none", border:"none", color:D.muted, fontSize:13, fontWeight:600, cursor:"pointer", marginBottom:18, padding:0 }}>← Back</button>
+      <h2 style={{ fontSize:21, fontWeight:700, color:D.ink, letterSpacing:"-0.4px", marginBottom:4 }}>Create a landlord account</h2>
+      <p style={{ fontSize:13, color:D.muted, marginBottom:22 }}>List your property free. Students contact you on WhatsApp.</p>
+      <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+        <FG label="Full Name"><TInput placeholder="e.g. Adebayo Johnson" value={f.name} onChange={s("name")} maxLength={80}/></FG>
+        <FG label="Phone Number"><TInput placeholder="e.g. 08031234567" type="tel" value={f.phone} onChange={s("phone")} maxLength={15}/></FG>
+        <FG label="WhatsApp Number" hint="Students will send viewing requests to this number. Keep it active and monitored.">
+          <TInput placeholder="e.g. 08031234567" type="tel" value={f.wa} onChange={s("wa")} maxLength={15}/>
+        </FG>
+        <PwdInput label="Password" value={f.pwd} onChange={s("pwd")}/>
+        <PwdInput label="Confirm Password" value={f.pwd2} onChange={s("pwd2")} placeholder="Re-enter password"/>
+        <ErrMsg msg={err}/>
+        <div style={{ background:D.bg, border:`1px solid ${D.line}`, borderRadius:D.r, padding:"10px 14px", fontSize:12, color:D.muted, lineHeight:1.5 }}>
+          Listings are reviewed by our team within 24 hours before going live.
+        </div>
+        <Btn v="brand" sz="lg" onClick={go} full>Create Landlord Account</Btn>
+      </div>
+    </AuthShell>
+  );
+}
+
+function LoginScreen({ onDone, onBack, onHome }) {
+  const [f, setF] = useState({ phone:"", pwd:"" });
+  const s = k => e => setF(p=>({...p,[k]:e.target.value}));
+  return (
+    <AuthShell onHome={onHome}>
+      <button onClick={onBack} style={{ background:"none", border:"none", color:D.muted, fontSize:13, fontWeight:600, cursor:"pointer", marginBottom:18, padding:0 }}>← Back</button>
+      <h2 style={{ fontSize:21, fontWeight:700, color:D.ink, letterSpacing:"-0.4px", marginBottom:4 }}>Welcome back</h2>
+      <p style={{ fontSize:13, color:D.muted, marginBottom:22 }}>Sign in to your CampusHome account.</p>
+      <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+        <FG label="Phone Number"><TInput placeholder="e.g. 08012345678" type="tel" value={f.phone} onChange={s("phone")} maxLength={15}/></FG>
+        <PwdInput label="Password" value={f.pwd} onChange={s("pwd")} placeholder="Your password"/>
+        <Btn v="brand" sz="lg" onClick={()=>{ if(f.phone&&f.pwd) onDone({ name:"Returning User", phone:f.phone, role:"student" }); }} disabled={!f.phone||!f.pwd} full>Sign In</Btn>
+        <p style={{ textAlign:"center", fontSize:13, color:D.faint }}>
+          No account?{" "}
+          <button onClick={onBack} style={{ background:"none", border:"none", color:D.amber, fontWeight:700, fontSize:13, cursor:"pointer" }}>Register here</button>
+        </p>
+      </div>
+    </AuthShell>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   MAIN APP NAV  — logo always navigates to public homepage
+═══════════════════════════════════════════════════════════ */
+function MainNav({ user, screen, onHome, onBrowse, onDashboard, onAdd, onLogout }) {
+  const { mob } = useBreakpoint();
+
+  return (
+    <nav style={{ height:58, display:"flex", alignItems:"center", justifyContent:"space-between", padding:"0 4%", borderBottom:`1px solid ${D.line}`, position:"sticky", top:0, background:"rgba(255,255,255,0.97)", backdropFilter:"blur(8px)", zIndex:200, gap:10, boxSizing:"border-box" }}>
+      <Logo onHome={onHome} size="sm"/>
+
+      {/* Desktop centre links (agent only) */}
+      {!mob && user.role==="agent" && (
+        <div style={{ display:"flex", gap:2, position:"absolute", left:"50%", transform:"translateX(-50%)" }}>
+          {[["Browse","browse"],["My Listings","dashboard"]].map(([l,k])=>(
+            <button key={k} onClick={k==="browse"?onBrowse:onDashboard}
+              style={{ padding:"7px 16px", borderRadius:7, border:"none", background:screen===k?D.bg:"transparent", color:screen===k?D.ink:D.muted, fontWeight:screen===k?700:500, fontSize:13, cursor:"pointer", WebkitTapHighlightColor:"transparent" }}>
+              {l}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div style={{ display:"flex", alignItems:"center", gap:mob?6:8, marginLeft:"auto" }}>
+        {/* Mobile nav links for agent */}
+        {mob && user.role==="agent" && (
+          <div style={{ display:"flex", gap:2 }}>
+            <button onClick={onBrowse} style={{ padding:"6px 10px", borderRadius:6, border:"none", background:screen==="browse"?D.bg:"transparent", color:screen==="browse"?D.ink:D.muted, fontWeight:screen==="browse"?700:500, fontSize:12, cursor:"pointer" }}>Browse</button>
+            <button onClick={onDashboard} style={{ padding:"6px 10px", borderRadius:6, border:"none", background:screen==="dashboard"?D.bg:"transparent", color:screen==="dashboard"?D.ink:D.muted, fontWeight:screen==="dashboard"?700:500, fontSize:12, cursor:"pointer" }}>Listings</button>
+          </div>
+        )}
+
+        {/* User pill */}
+        <div style={{ display:"flex", alignItems:"center", gap:7, background:D.bg, border:`1px solid ${D.line}`, borderRadius:30, padding:"4px 10px 4px 6px", flexShrink:0 }}>
+          <div style={{ width:24, height:24, background:D.brand, borderRadius:"50%", display:"flex", alignItems:"center", justifyContent:"center", color:"#fff", fontWeight:700, fontSize:11, flexShrink:0 }}>
+            {user.name[0].toUpperCase()}
+          </div>
+          {!mob && <span style={{ fontSize:13, fontWeight:600, color:D.ink }}>{user.name.split(" ")[0]}</span>}
+          <Tag c={user.role==="agent"?"amber":"blue"}>{mob?(user.role==="agent"?"L":"S"):(user.role==="agent"?"Landlord":"Student")}</Tag>
+        </div>
+
+        {user.role==="agent" && screen!=="list" && screen!=="edit" && (
+          <Btn v="brand" sz="sm" onClick={onAdd}>{mob?"+ Add":"+ Add listing"}</Btn>
+        )}
+
+        <Btn v="ghost" sz="sm" onClick={onLogout} style={{ color:D.faint, fontSize:12, padding:"6px 8px" }}>{mob?"Out":"Sign out"}</Btn>
+      </div>
+    </nav>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   BROWSE
+═══════════════════════════════════════════════════════════ */
+function FilterPanel({ open, onClose, filters, onApply }) {
+  const [lo, setLo] = useState(filters);
+  const tog = (k,v) => setLo(p=>{ const a=p[k]||[]; return {...p,[k]:a.includes(v)?a.filter(x=>x!==v):[...a,v]}; });
+  if (!open) return null;
+  return (
+    <div style={{ position:"fixed", inset:0, zIndex:300, display:"flex" }}>
+      <div style={{ flex:1, background:"rgba(0,0,0,0.28)" }} onClick={onClose}/>
+      <div style={{ width:"min(340px,100vw)", background:D.white, height:"100%", display:"flex", flexDirection:"column", boxShadow:"-6px 0 30px rgba(0,0,0,0.1)", overflowY:"auto" }}>
+        <div style={{ padding:"18px 20px", borderBottom:`1px solid ${D.line}`, display:"flex", justifyContent:"space-between", alignItems:"center", position:"sticky", top:0, background:D.white, zIndex:1 }}>
+          <span style={{ fontWeight:700, fontSize:16 }}>Filter listings</span>
+          <button onClick={onClose} style={{ background:"none", border:"none", cursor:"pointer", fontSize:22, color:D.muted, lineHeight:1, fontWeight:300, padding:"4px 8px" }}>×</button>
+        </div>
+        <div style={{ flex:1, padding:20, display:"flex", flexDirection:"column", gap:24 }}>
+          <div>
+            <div style={{ fontSize:11, fontWeight:700, color:D.muted, letterSpacing:"0.06em", textTransform:"uppercase", marginBottom:10 }}>Property Type</div>
+            {TYPES.map(t=>(
+              <button key={t} onClick={()=>setLo(p=>({...p,type:t}))} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", width:"100%", padding:"10px 13px", marginBottom:6, borderRadius:D.r, border:`1.5px solid ${lo.type===t?D.brand:D.line}`, background:lo.type===t?D.bg:D.white, cursor:"pointer", fontWeight:600, fontSize:14, color:lo.type===t?D.ink:D.body, WebkitTapHighlightColor:"transparent" }}>
+                {t} {lo.type===t&&<span style={{ color:D.brand }}>✓</span>}
+              </button>
+            ))}
+          </div>
+          <div>
+            <div style={{ fontSize:11, fontWeight:700, color:D.muted, letterSpacing:"0.06em", textTransform:"uppercase", marginBottom:10 }}>Max Annual Rent — <strong style={{ color:D.brand }}>{fmtPrice(lo.maxPrice)}</strong></div>
+            <input type="range" min={30000} max={250000} step={5000} value={lo.maxPrice} onChange={e=>setLo(p=>({...p,maxPrice:+e.target.value}))} style={{ width:"100%", accentColor:D.brand, height:20 }}/>
+            <div style={{ display:"flex", justifyContent:"space-between", fontSize:11, color:D.faint, marginTop:5 }}><span>₦30k</span><span>₦250k</span></div>
+          </div>
+          <div>
+            <div style={{ fontSize:11, fontWeight:700, color:D.muted, letterSpacing:"0.06em", textTransform:"uppercase", marginBottom:10 }}>Max Distance — <strong style={{ color:D.brand }}>{lo.maxDist} min walk</strong></div>
+            <input type="range" min={0} max={30} step={5} value={lo.maxDist} onChange={e=>setLo(p=>({...p,maxDist:+e.target.value}))} style={{ width:"100%", accentColor:D.brand, height:20 }}/>
+            <div style={{ display:"flex", justifyContent:"space-between", fontSize:11, color:D.faint, marginTop:5 }}><span>On campus</span><span>30 min</span></div>
+          </div>
+          <div>
+            <div style={{ fontSize:11, fontWeight:700, color:D.muted, letterSpacing:"0.06em", textTransform:"uppercase", marginBottom:10 }}>Amenities</div>
+            {AMENITY_LIST.map(a=>{
+              const on=(lo.amenities||[]).includes(a);
+              return (
+                <button key={a} onClick={()=>tog("amenities",a)} style={{ display:"flex", gap:10, alignItems:"center", width:"100%", padding:"9px 13px", marginBottom:6, borderRadius:D.r, border:`1.5px solid ${on?D.brand:D.line}`, background:on?D.bg:D.white, cursor:"pointer", fontWeight:500, fontSize:13, color:on?D.ink:D.body, WebkitTapHighlightColor:"transparent" }}>
+                  <span style={{ width:16, height:16, border:`2px solid ${on?D.brand:"#CCC"}`, borderRadius:4, background:on?D.brand:"transparent", display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0, color:"#fff", fontSize:10, fontWeight:700 }}>{on?"✓":""}</span>
+                  {a}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div style={{ padding:"14px 20px", borderTop:`1px solid ${D.line}`, display:"flex", gap:10 }}>
+          <Btn v="soft" onClick={()=>setLo({type:"All",maxPrice:250000,maxDist:30,amenities:[]})} style={{ flex:1 }}>Reset</Btn>
+          <Btn v="brand" onClick={()=>{ onApply(lo); onClose(); }} style={{ flex:2 }}>Apply</Btn>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ListingCard({ l, onClick }) {
+  const [hov, setHov] = useState(false);
+  return (
+    <div onClick={()=>onClick(l)} onMouseEnter={()=>setHov(true)} onMouseLeave={()=>setHov(false)}
+      style={{ background:D.white, borderRadius:D.rL, border:`1px solid ${hov?D.lineH:D.line}`, overflow:"hidden", cursor:"pointer", transition:"transform 0.18s, box-shadow 0.18s, border-color 0.18s", transform:hov?"translateY(-3px)":"translateY(0)", boxShadow:hov?"0 12px 32px rgba(0,0,0,0.1)":"0 1px 4px rgba(0,0,0,0.04)", WebkitTapHighlightColor:"transparent" }}>
+      <div style={{ height:190, background:`rgb(${l.hue})`, position:"relative", display:"flex", alignItems:"center", justifyContent:"center", overflow:"hidden" }}>
+        <span style={{ fontSize:100, fontWeight:700, fontStyle:"italic", color:"rgba(255,255,255,0.2)", userSelect:"none", letterSpacing:"-4px", lineHeight:1 }}>
+          {l.agentName.split(" ").pop()[0]}
+        </span>
+        <div style={{ position:"absolute", bottom:12, left:12, background:"rgba(255,255,255,0.96)", borderRadius:7, padding:"6px 11px", backdropFilter:"blur(4px)", boxShadow:"0 2px 8px rgba(0,0,0,0.1)" }}>
+          <div style={{ fontSize:16, fontWeight:700, color:D.ink, lineHeight:1, letterSpacing:"-0.5px" }}>{fmtPrice(l.price)}</div>
+          <div style={{ fontSize:10, color:D.muted, marginTop:1 }}>per year</div>
+        </div>
+        <div style={{ position:"absolute", top:11, right:11, display:"flex", flexDirection:"column", gap:5, alignItems:"flex-end" }}>
+          {l.verified&&<Tag c="green">Verified</Tag>}
+          {!l.available&&<Tag c="red">Unavailable</Tag>}
+        </div>
+      </div>
+      <div style={{ padding:"14px 16px 16px" }}>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:8, marginBottom:9 }}>
+          <div>
+            <div style={{ fontWeight:700, fontSize:15, color:D.ink, marginBottom:3 }}>{l.title}</div>
+            <div style={{ fontSize:12, color:D.muted }}>{l.area} · {l.distance} min walk</div>
+          </div>
+          <Tag>{l.type}</Tag>
+        </div>
+        <div style={{ display:"flex", gap:5, flexWrap:"wrap" }}>
+          {l.amenities.slice(0,3).map(a=><Tag key={a}>{a}</Tag>)}
+          {l.amenities.length>3&&<Tag>+{l.amenities.length-3}</Tag>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function BrowseScreen({ listings, onOpen }) {
+  const { mob } = useBreakpoint();
+  const [q, setQ] = useState("");
+  const [fp, setFp] = useState(false);
+  const [filters, setFilters] = useState({ type:"All", maxPrice:250000, maxDist:30, amenities:[] });
+
+  const approved = listings.filter(l=>l.status==="approved");
+  const shown = approved.filter(l=>{
+    const s=q.toLowerCase().trim();
+    return (!s||l.title.toLowerCase().includes(s)||l.area.toLowerCase().includes(s)||l.address.toLowerCase().includes(s))
+      &&(filters.type==="All"||l.type===filters.type)
+      &&l.price<=filters.maxPrice&&l.distance<=filters.maxDist
+      &&(!filters.amenities.length||filters.amenities.every(a=>l.amenities.includes(a)));
+  });
+  const fc=(filters.type!=="All"?1:0)+(filters.maxPrice<250000?1:0)+(filters.maxDist<30?1:0)+filters.amenities.length;
+
+  return (
+    <div style={{ background:D.bg, minHeight:"100vh" }}>
+      {/* Sticky search */}
+      <div style={{ background:D.white, borderBottom:`1px solid ${D.line}`, padding:`1.25rem 4%`, position:"sticky", top:58, zIndex:100 }}>
+        <div style={{ maxWidth:660, margin:"0 auto", display:"flex", gap:8 }}>
+          <TInput placeholder="Search by area or address..." value={q} onChange={e=>setQ(e.target.value)} style={{ height:44, borderRadius:30 }}/>
+          <Btn v="soft" onClick={()=>setFp(true)} style={{ height:44, whiteSpace:"nowrap", flexShrink:0 }}>
+            Filters
+            {fc>0&&<span style={{ background:D.amber, color:"#fff", borderRadius:"50%", width:18, height:18, display:"inline-flex", alignItems:"center", justifyContent:"center", fontSize:11, fontWeight:700 }}>{fc}</span>}
+          </Btn>
+        </div>
+      </div>
+
+      {/* Type tabs */}
+      <div style={{ background:D.white, borderBottom:`1px solid ${D.line}`, padding:"0 4%", overflowX:"auto", WebkitOverflowScrolling:"touch" }}>
+        <div style={{ display:"flex", maxWidth:900, margin:"0 auto", minWidth:"fit-content" }}>
+          {TYPES.map(t=>(
+            <button key={t} onClick={()=>setFilters(p=>({...p,type:t}))}
+              style={{ padding:"12px 16px", background:"none", border:"none", borderBottom:`2.5px solid ${filters.type===t?D.brand:"transparent"}`, color:filters.type===t?D.ink:D.muted, fontWeight:filters.type===t?700:500, fontSize:13, cursor:"pointer", whiteSpace:"nowrap", transition:"all 0.15s", WebkitTapHighlightColor:"transparent" }}>
+              {t}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Grid */}
+      <div style={{ maxWidth:1060, margin:"0 auto", padding:`2rem 4%` }}>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:20 }}>
+          <span style={{ fontWeight:700, fontSize:15 }}>{shown.length} listing{shown.length!==1?"s":""}</span>
+          {fc>0&&<button onClick={()=>setFilters({type:"All",maxPrice:250000,maxDist:30,amenities:[]})} style={{ background:"none", border:"none", color:D.amber, fontWeight:600, fontSize:13, cursor:"pointer" }}>Clear all</button>}
+        </div>
+        {shown.length===0
+          ?<div style={{ textAlign:"center", padding:"5rem 0" }}>
+              <div style={{ fontWeight:700, fontSize:16, color:D.ink, marginBottom:8 }}>No listings found</div>
+              <div style={{ fontSize:13, color:D.muted, marginBottom:20 }}>Try adjusting your search or clearing filters.</div>
+              <Btn v="soft" onClick={()=>{ setQ(""); setFilters({type:"All",maxPrice:250000,maxDist:30,amenities:[]}); }}>Clear search</Btn>
+            </div>
+          :<div style={{ display:"grid", gridTemplateColumns:mob?"1fr":"repeat(auto-fill,minmax(280px,1fr))", gap:18 }}>{shown.map(l=><ListingCard key={l.id} l={l} onClick={onOpen}/>)}</div>
+        }
+      </div>
+      <FilterPanel open={fp} onClose={()=>setFp(false)} filters={filters} onApply={f=>setFilters(f)}/>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   DETAIL SCREEN
+═══════════════════════════════════════════════════════════ */
+function BookingCard({ l }) {
+  return (
+    <div style={{ background:D.white, borderRadius:D.rL, border:`1px solid ${D.line}`, padding:"22px", boxShadow:"0 4px 24px rgba(0,0,0,0.07)", marginBottom:20 }}>
+      <div style={{ fontSize:30, fontWeight:800, color:D.ink, letterSpacing:"-1px", lineHeight:1 }}>{fmtPrice(l.price)}</div>
+      <div style={{ fontSize:12, color:D.faint, marginTop:4, marginBottom:18 }}>per year · no agency fee</div>
+      <div style={{ display:"flex", justifyContent:"space-between", padding:"12px 0", borderTop:`1px solid ${D.line}`, borderBottom:`1px solid ${D.line}`, marginBottom:18 }}>
+        <div>
+          <div style={{ fontSize:11, color:D.muted, fontWeight:600, marginBottom:2, textTransform:"uppercase", letterSpacing:"0.04em" }}>Rooms</div>
+          <div style={{ fontWeight:700, fontSize:16 }}>{l.rooms}</div>
+        </div>
+        <div style={{ textAlign:"right" }}>
+          <div style={{ fontSize:11, color:D.muted, fontWeight:600, marginBottom:2, textTransform:"uppercase", letterSpacing:"0.04em" }}>Status</div>
+          <div style={{ fontWeight:700, fontSize:14, color:l.available?D.greenTx:D.redTx }}>{l.available?"Available":"Taken"}</div>
+        </div>
+      </div>
+      {l.available
+        ?<>
+          <a href={buildWaUrl(l)} target="_blank" rel="noreferrer noopener" style={{ display:"block", marginBottom:10 }}>
+            <div style={{ background:"#25D366", color:"#fff", borderRadius:D.r, padding:"14px 20px", fontWeight:700, fontSize:15, textAlign:"center", cursor:"pointer" }}>Chat on WhatsApp</div>
+          </a>
+          <p style={{ fontSize:11, color:D.faint, textAlign:"center", lineHeight:1.6 }}>Opens WhatsApp with property details and a viewing request pre-filled.</p>
+        </>
+        :<div style={{ background:D.redBg, color:D.redTx, borderRadius:D.r, padding:"13px", textAlign:"center", fontWeight:600, fontSize:14 }}>Property currently unavailable</div>
+      }
+    </div>
+  );
+}
+
+function DetailScreen({ l, onBack }) {
+  const { mob } = useBreakpoint();
+  return (
+    <div style={{ background:D.bg, minHeight:"100vh" }}>
+      <div style={{ maxWidth:780, margin:"0 auto", padding:`2rem 4% 6rem` }}>
+        <button onClick={onBack} style={{ background:"none", border:"none", color:D.muted, fontSize:13, fontWeight:600, cursor:"pointer", marginBottom:22, padding:0 }}>← Back to listings</button>
+        <div style={{ height:mob?200:320, borderRadius:D.rL, background:`rgb(${l.hue})`, display:"flex", alignItems:"center", justifyContent:"center", position:"relative", overflow:"hidden", marginBottom:28 }}>
+          <span style={{ fontSize:mob?90:140, fontWeight:700, fontStyle:"italic", color:"rgba(255,255,255,0.15)", userSelect:"none", letterSpacing:"-6px" }}>{l.agentName.split(" ").pop()[0]}</span>
+          <div style={{ position:"absolute", top:14, left:14, display:"flex", gap:7 }}>
+            {l.verified&&<Tag c="green" sm={false}>Verified</Tag>}
+            {!l.available&&<Tag c="red" sm={false}>Unavailable</Tag>}
+          </div>
+        </div>
+
+        <div style={{ display:"grid", gridTemplateColumns:mob?"1fr":"1fr 290px", gap:28, alignItems:"start" }}>
+          <div>
+            <div style={{ display:"flex", gap:8, alignItems:"center", marginBottom:8 }}>
+              <Tag>{l.type}</Tag>
+              <span style={{ fontSize:13, fontWeight:600, color:l.available?D.greenTx:D.redTx }}>{l.available?"Available now":"Currently taken"}</span>
+            </div>
+            <h1 style={{ fontSize:mob?22:28, fontWeight:700, color:D.ink, letterSpacing:"-0.5px", marginBottom:6, lineHeight:1.15 }}>{l.title}</h1>
+            <p style={{ fontSize:14, color:D.muted, marginBottom:24 }}>{l.address}, {l.area} · {l.distance} min walk to campus</p>
+
+            {/* Booking card appears here on mobile */}
+            {mob && <BookingCard l={l}/>}
+
+            <HR/>
+            <div style={{ margin:"22px 0" }}>
+              <div style={{ fontSize:11, fontWeight:700, color:D.faint, textTransform:"uppercase", letterSpacing:"0.07em", marginBottom:10 }}>About this property</div>
+              <p style={{ fontSize:15, lineHeight:1.8, color:D.body }}>{l.desc}</p>
+            </div>
+            <HR/>
+            <div style={{ margin:"22px 0" }}>
+              <div style={{ fontSize:11, fontWeight:700, color:D.faint, textTransform:"uppercase", letterSpacing:"0.07em", marginBottom:12 }}>What's included</div>
+              <div style={{ display:"flex", flexWrap:"wrap", gap:8 }}>
+                {l.amenities.map(a=>(
+                  <div key={a} style={{ padding:"7px 14px", borderRadius:30, background:D.bg, border:`1px solid ${D.line}`, fontSize:13, color:D.body, fontWeight:500 }}>✓ {a}</div>
+                ))}
+              </div>
+            </div>
+            <HR/>
+            <div style={{ margin:"22px 0" }}>
+              <div style={{ fontSize:11, fontWeight:700, color:D.faint, textTransform:"uppercase", letterSpacing:"0.07em", marginBottom:12 }}>Listed by</div>
+              <div style={{ display:"flex", alignItems:"center", gap:13 }}>
+                <div style={{ width:46, height:46, borderRadius:"50%", background:`rgb(${l.hue})`, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:700, fontSize:18, fontStyle:"italic", color:"rgba(0,0,0,0.25)", flexShrink:0 }}>{l.agentName[0]}</div>
+                <div>
+                  <div style={{ fontWeight:700, fontSize:15 }}>{l.agentName}</div>
+                  <div style={{ fontSize:12, color:D.faint, marginTop:2 }}>{l.verified?"Verified landlord on CampusHome":"Landlord on CampusHome"}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Booking card on desktop — sticky */}
+          {!mob && <div style={{ position:"sticky", top:88 }}><BookingCard l={l}/></div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   AGENT DASHBOARD
+═══════════════════════════════════════════════════════════ */
+function AgentDashboard({ user, listings, onAdd, onEdit }) {
+  const { mob } = useBreakpoint();
+  const mine    = listings.filter(l=>l.agentName===user.name);
+  const avail   = mine.filter(l=>l.available&&l.status==="approved").length;
+  const pending = mine.filter(l=>l.status==="pending").length;
+
+  return (
+    <div style={{ background:D.bg, minHeight:"100vh" }}>
+      <div style={{ maxWidth:920, margin:"0 auto", padding:`2rem 4% 6rem` }}>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:26, flexWrap:"wrap", gap:14 }}>
+          <div>
+            <h1 style={{ fontSize:mob?20:24, fontWeight:700, color:D.ink, letterSpacing:"-0.5px", marginBottom:4 }}>Good day, {user.name.split(" ")[0]}</h1>
+            <p style={{ fontSize:14, color:D.muted }}>Manage your listings and track student inquiries.</p>
+          </div>
+          <Btn v="brand" onClick={onAdd}>+ Add New Listing</Btn>
+        </div>
+
+        <div style={{ display:"grid", gridTemplateColumns:mob?"1fr 1fr":"repeat(4,1fr)", gap:12, marginBottom:22 }}>
+          {[
+            { l:"Total Listings",   v:mine.length,         c:D.ink },
+            { l:"Available Now",    v:avail,                c:D.greenTx },
+            { l:"Unavailable",      v:mine.filter(l=>!l.available&&l.status==="approved").length, c:D.redTx },
+            { l:"Pending Approval", v:pending,             c:D.amberD },
+          ].map(s=>(
+            <div key={s.l} style={{ background:D.white, border:`1px solid ${D.line}`, borderRadius:D.rL, padding:"18px 20px" }}>
+              <div style={{ fontSize:32, fontWeight:800, color:s.c, letterSpacing:"-1.5px", lineHeight:1, marginBottom:6 }}>{s.v}</div>
+              <div style={{ fontSize:12, color:D.muted, fontWeight:500 }}>{s.l}</div>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ background:D.amberBg, border:`1px solid ${D.amber}44`, borderRadius:D.rL, padding:"13px 16px", marginBottom:22, fontSize:13, color:D.body, lineHeight:1.6 }}>
+          <strong style={{ color:D.amberD }}>Your WhatsApp: +{user.whatsapp||"not configured"}</strong><br/>
+          Students tap "Chat on WhatsApp" and are taken directly to this number with a pre-written message.
+        </div>
+
+        {pending>0&&(
+          <div style={{ background:D.amberBg, border:`1px solid ${D.amber}55`, borderRadius:D.rL, padding:"12px 16px", marginBottom:22, fontSize:13, color:D.amberD, fontWeight:500 }}>
+            {pending} listing{pending>1?"s":""} awaiting admin review — {pending>1?"they":"it"} won't appear to students until approved.
+          </div>
+        )}
+
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16 }}>
+          <h2 style={{ fontWeight:700, fontSize:16 }}>Your Listings</h2>
+        </div>
+
+        {mine.length===0
+          ?<div style={{ background:D.white, border:`1px solid ${D.line}`, borderRadius:D.rL, padding:"3.5rem 2rem", textAlign:"center" }}>
+              <div style={{ fontWeight:700, fontSize:17, color:D.ink, marginBottom:8 }}>No listings yet</div>
+              <p style={{ fontSize:14, color:D.muted, marginBottom:22, maxWidth:320, margin:"0 auto 22px" }}>Add your first property and start receiving WhatsApp inquiries from FUOYE students.</p>
+              <Btn v="brand" onClick={onAdd}>Add your first listing</Btn>
+            </div>
+          :<div style={{ display:"flex", flexDirection:"column", gap:11 }}>
+              {mine.map(l=>(
+                <div key={l.id} style={{ background:D.white, border:`1px solid ${D.line}`, borderRadius:D.rL, padding:mob?"14px":"16px 20px" }}>
+                  <div style={{ display:"flex", alignItems:mob?"flex-start":"center", gap:14, flexWrap:"wrap" }}>
+                    <div style={{ width:50, height:50, borderRadius:10, background:`rgb(${l.hue})`, flexShrink:0, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:700, fontSize:20, fontStyle:"italic", color:"rgba(0,0,0,0.2)" }}>
+                      {l.agentName.split(" ").pop()[0]}
+                    </div>
+                    <div style={{ flex:1, minWidth:0 }}>
+                      <div style={{ display:"flex", alignItems:"center", gap:7, flexWrap:"wrap", marginBottom:5 }}>
+                        <span style={{ fontWeight:700, fontSize:15 }}>{l.title}</span>
+                        <Tag>{l.type}</Tag>
+                        {l.status==="pending"?<Tag c="amber">Pending Review</Tag>:<Tag c={l.available?"green":"red"}>{l.available?"Available":"Taken"}</Tag>}
+                        {l.verified&&<Tag c="blue">Verified</Tag>}
+                      </div>
+                      <div style={{ fontSize:13, color:D.muted }}>{l.area} · {l.distance} min walk · <strong style={{ color:D.ink }}>{fmtPrice(l.price)}/yr</strong></div>
+                    </div>
+                    <div style={{ display:"flex", gap:8, flexShrink:0 }}>
+                      <Btn v="soft" sz="sm" onClick={()=>onEdit(l)}>Edit</Btn>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+        }
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   LISTING FORM
+═══════════════════════════════════════════════════════════ */
+function ListingForm({ user, listing=null, onSave, onBack }) {
+  const { mob } = useBreakpoint();
+  const isEdit = !!listing;
+  const blank  = { type:"Self-Contain", price:"", area:"Oye Town", address:"", distance:"5", rooms:"", amenities:[], desc:"", available:true };
+  const [form, setForm] = useState(isEdit?{...listing,price:String(listing.price),distance:String(listing.distance)}:blank);
+  const [step, setStep] = useState(1);
+  const [saving, setSaving] = useState(false);
+  const [formErr, setFormErr] = useState("");
+
+  const s = k => e => setForm(p=>({...p,[k]:e.target.value}));
+  const tog = a => setForm(p=>({...p,amenities:p.amenities.includes(a)?p.amenities.filter(x=>x!==a):[...p.amenities,a]}));
+
+  const submit = () => {
+    if (!form.desc.trim()) return setFormErr("Please add a property description.");
+    setFormErr("");
+    setSaving(true);
+    const h = HUES[Math.floor(Math.random()*HUES.length)];
+    const saved = {
+      ...form,
+      id: isEdit?listing.id:Date.now(),
+      title: sanitize(form.title||form.type),
+      desc: sanitize(form.desc),
+      address: sanitize(form.address),
+      price: Number(form.price),
+      distance: Number(form.distance),
+      rooms: Number(form.rooms)||1,
+      agentId: user.phone,
+      agentName: user.name,
+      whatsapp: user.whatsapp||"234800000000",
+      verified: isEdit?listing.verified:false,
+      hue: isEdit?listing.hue:h,
+      status: isEdit?listing.status:"pending",
+    };
+    setTimeout(()=>{ setSaving(false); setStep(4); setTimeout(()=>onSave(saved),800); }, 600);
+  };
+
+  const STEPS = ["Property Info","Location","Details"];
+
+  return (
+    <div style={{ background:D.bg, minHeight:"100vh" }}>
+      <div style={{ maxWidth:540, margin:"0 auto", padding:`2rem 4% 6rem` }}>
+        <button onClick={onBack} style={{ background:"none", border:"none", color:D.muted, fontSize:13, fontWeight:600, cursor:"pointer", marginBottom:22, padding:0 }}>← Back</button>
+        <h1 style={{ fontSize:mob?20:22, fontWeight:700, color:D.ink, letterSpacing:"-0.4px", marginBottom:4 }}>{isEdit?"Edit listing":"Add a listing"}</h1>
+        <p style={{ fontSize:13, color:D.muted, marginBottom:24 }}>Free · Students contact you on WhatsApp</p>
+
+        {step<4&&(
+          <div style={{ display:"flex", borderBottom:`2px solid ${D.line}`, marginBottom:26 }}>
+            {STEPS.map((l,i)=>(
+              <div key={l} style={{ flex:1, paddingBottom:10, borderBottom:`2px solid ${i+1<=step?D.brand:"transparent"}`, marginBottom:-2, textAlign:"center" }}>
+                <span style={{ fontSize:mob?10:11, fontWeight:700, color:i+1<=step?D.brand:D.faint, textTransform:"uppercase", letterSpacing:"0.05em" }}>{l}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div style={{ background:D.white, borderRadius:D.rL, border:`1px solid ${D.line}`, padding:mob?"18px":"24px", boxShadow:"0 2px 12px rgba(0,0,0,0.04)" }}>
+          {step===1&&(
+            <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+              <FG label="Property Type"><TSelect value={form.type} onChange={s("type")}>{TYPES.filter(t=>t!=="All").map(t=><option key={t}>{t}</option>)}</TSelect></FG>
+              <FG label="Annual Rent (₦)">
+                <TInput placeholder="e.g. 120000" type="number" min="1" max="2000000" value={form.price} onChange={s("price")}/>
+              </FG>
+              <FG label="Rooms Available"><TInput placeholder="e.g. 3" type="number" min="1" max="50" value={form.rooms} onChange={s("rooms")}/></FG>
+              {isEdit&&<FG label="Availability"><TSelect value={String(form.available)} onChange={e=>setForm(p=>({...p,available:e.target.value==="true"}))}><option value="true">Available now</option><option value="false">Currently unavailable / taken</option></TSelect></FG>}
+              <Btn v="brand" onClick={()=>{ if(!validatePrice(form.price)) return; setStep(2); }} disabled={!form.price} full>Continue →</Btn>
+            </div>
+          )}
+          {step===2&&(
+            <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+              <FG label="Full Address"><TInput placeholder="e.g. No. 5, Ikole Road, Oye-Ekiti" value={form.address} onChange={s("address")} maxLength={200}/></FG>
+              <FG label="Area"><TSelect value={form.area} onChange={s("area")}>{["Oye Town","Ikole Road","Iye-Ekiti","Other"].map(a=><option key={a}>{a}</option>)}</TSelect></FG>
+              <FG label="Walking Distance from Campus"><TSelect value={form.distance} onChange={s("distance")}>{["5","10","15","20","25","30"].map(d=><option key={d} value={d}>{d} minutes</option>)}</TSelect></FG>
+              <div style={{ display:"flex", gap:10, flexDirection:mob?"column":"row" }}>
+                <Btn v="soft" onClick={()=>setStep(1)} style={{ flex:1 }}>← Back</Btn>
+                <Btn v="brand" onClick={()=>setStep(3)} disabled={!form.address} style={{ flex:2 }}>Continue →</Btn>
+              </div>
+            </div>
+          )}
+          {step===3&&(
+            <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+              <FG label="Amenities">
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:7, marginTop:4 }}>
+                  {AMENITY_LIST.map(a=>{
+                    const on=form.amenities.includes(a);
+                    return (
+                      <button key={a} onClick={()=>tog(a)} style={{ padding:"9px 11px", borderRadius:D.r, border:`1.5px solid ${on?D.brand:D.line}`, background:on?D.bg:D.white, cursor:"pointer", fontWeight:600, fontSize:12, color:on?D.ink:D.body, display:"flex", gap:7, alignItems:"center", textAlign:"left", WebkitTapHighlightColor:"transparent" }}>
+                        <span style={{ width:14, height:14, border:`2px solid ${on?D.brand:"#CCC"}`, borderRadius:3, background:on?D.brand:"transparent", display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0, color:"#fff", fontSize:9 }}>{on?"✓":""}</span>
+                        {a}
+                      </button>
+                    );
+                  })}
+                </div>
+              </FG>
+              <FG label="Property Description" hint="Condition, water supply, electricity, security, anything notable.">
+                <TTextarea placeholder="e.g. Clean self-contain with constant water supply..." value={form.desc} onChange={s("desc")} maxLength={1000}/>
+              </FG>
+              {formErr&&<ErrMsg msg={formErr}/>}
+              {!isEdit&&<div style={{ background:"#FFFBEB", border:"1px solid #FDE68A", borderRadius:D.r, padding:"10px 14px", fontSize:12, color:"#92400E", lineHeight:1.5 }}>Listings are reviewed within 24 hours before going live.</div>}
+              <div style={{ display:"flex", gap:10, flexDirection:mob?"column":"row" }}>
+                <Btn v="soft" onClick={()=>setStep(2)} style={{ flex:1 }}>← Back</Btn>
+                <Btn v="brand" onClick={submit} style={{ flex:2 }}>{saving?"Saving…":isEdit?"Save Changes":"Submit Listing"}</Btn>
+              </div>
+            </div>
+          )}
+          {step===4&&(
+            <div style={{ textAlign:"center", padding:"24px 0 8px" }}>
+              <div style={{ width:60, height:60, borderRadius:"50%", background:D.amberBg, display:"flex", alignItems:"center", justifyContent:"center", margin:"0 auto 18px", fontSize:24, color:D.amber, fontWeight:700 }}>✓</div>
+              <h3 style={{ fontSize:20, fontWeight:700, color:D.ink, marginBottom:8 }}>{isEdit?"Changes saved":"Listing submitted"}</h3>
+              <p style={{ fontSize:14, color:D.muted, lineHeight:1.7, maxWidth:300, margin:"0 auto" }}>{isEdit?"Your listing has been updated.":"Your listing will go live within 24 hours after review."}</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   ADMIN PANEL
+   Access: append #admin to the URL in your browser
+   Login:  username = admin | password = campushome2025
+   (In production: replace with Supabase Auth + server-side
+    session validation. Never hardcode credentials.)
+═══════════════════════════════════════════════════════════ */
+function AdminLogin({ onLogin, onHome }) {
+  const [f, setF] = useState({ user:"", pwd:"" });
+  const [err, setErr] = useState("");
+  const s = k => e => setF(p=>({...p,[k]:e.target.value}));
+  const go = () => {
+    if (f.user==="admin" && f.pwd==="campushome2025") { setErr(""); onLogin(); }
+    else setErr("Incorrect username or password.");
+  };
+  return (
+    <div style={{ minHeight:"100vh", background:D.brand, display:"flex", flexDirection:"column", fontFamily:D.font }}>
+      <div style={{ padding:"18px 5%" }}>
+        <Logo onHome={onHome} size="sm"/>
+      </div>
+      <div style={{ flex:1, display:"flex", alignItems:"center", justifyContent:"center", padding:"2rem 5%" }}>
+        <div style={{ width:"100%", maxWidth:380 }}>
+          <div style={{ textAlign:"center", marginBottom:28 }}>
+            <div style={{ width:52, height:52, background:"rgba(255,255,255,0.1)", borderRadius:14, display:"flex", alignItems:"center", justifyContent:"center", margin:"0 auto 14px", fontWeight:700, fontSize:24, color:"#fff", fontStyle:"italic" }}>C</div>
+            <div style={{ color:"rgba(255,255,255,0.6)", fontSize:12, fontWeight:600, letterSpacing:"0.08em", textTransform:"uppercase" }}>CampusHome Admin</div>
+          </div>
+          <div style={{ background:D.white, borderRadius:D.rL, padding:"28px 26px", boxShadow:"0 8px 40px rgba(0,0,0,0.3)" }}>
+            <h2 style={{ fontSize:20, fontWeight:700, color:D.ink, marginBottom:4 }}>Admin sign in</h2>
+            <p style={{ fontSize:13, color:D.muted, marginBottom:22 }}>Restricted platform access.</p>
+            <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+              <FG label="Username"><TInput placeholder="admin" value={f.user} onChange={s("user")} autoComplete="username"/></FG>
+              <PwdInput label="Password" value={f.pwd} onChange={s("pwd")} placeholder="Admin password"/>
+              <ErrMsg msg={err}/>
+              <Btn v="brand" sz="lg" onClick={go} full>Sign In</Btn>
+              <p style={{ fontSize:11, color:D.faint, textAlign:"center" }}>Demo credentials: admin / campushome2025</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AdminPanel({ listings, users, setListings, onLogout, onHome }) {
+  const { mob } = useBreakpoint();
+  const [tab, setTab] = useState("overview");
+
+  const pending  = listings.filter(l=>l.status==="pending");
+  const approved = listings.filter(l=>l.status==="approved");
+  const rejected = listings.filter(l=>l.status==="rejected");
+  const agents   = users.filter(u=>u.role==="agent");
+  const students = users.filter(u=>u.role==="student");
+
+  const approve = id => setListings(p=>p.map(l=>l.id===id?{...l,status:"approved",verified:true}:l));
+  const reject  = id => setListings(p=>p.map(l=>l.id===id?{...l,status:"rejected"}:l));
+  const restore = id => setListings(p=>p.map(l=>l.id===id?{...l,status:"approved"}:l));
+
+  const TABS = [
+    { k:"overview",  l:"Overview" },
+    { k:"pending",   l:`Pending${pending.length>0?` (${pending.length})`:""}` },
+    { k:"listings",  l:"All Listings" },
+    { k:"users",     l:"Users" },
+  ];
+
+  return (
+    <div style={{ fontFamily:D.font, background:D.bg, minHeight:"100vh" }}>
+      {/* Admin nav */}
+      <nav style={{ height:58, display:"flex", alignItems:"center", justifyContent:"space-between", padding:`0 ${mob?"4%":"5%"}`, background:D.brand, position:"sticky", top:0, zIndex:200, gap:12 }}>
+        <div style={{ display:"flex", alignItems:"center", gap:10, cursor:"pointer" }} onClick={onHome}>
+          <div style={{ width:28, height:28, background:"rgba(255,255,255,0.15)", borderRadius:7, display:"flex", alignItems:"center", justifyContent:"center", color:"#fff", fontWeight:700, fontSize:14, fontStyle:"italic" }}>C</div>
+          <span style={{ color:"#fff", fontWeight:700, fontSize:15, letterSpacing:"-0.3px" }}>{mob?"Admin":"CampusHome Admin"}</span>
+          {pending.length>0&&<span style={{ background:D.amber, color:"#fff", borderRadius:"50%", width:20, height:20, display:"inline-flex", alignItems:"center", justifyContent:"center", fontSize:11, fontWeight:700 }}>{pending.length}</span>}
+        </div>
+        <button onClick={onLogout} style={{ background:"rgba(255,255,255,0.1)", border:"1px solid rgba(255,255,255,0.2)", borderRadius:7, padding:"6px 14px", color:"rgba(255,255,255,0.85)", fontSize:13, fontWeight:600, cursor:"pointer", WebkitTapHighlightColor:"transparent" }}>Sign out</button>
+      </nav>
+
+      {/* Tab bar */}
+      <div style={{ background:D.white, borderBottom:`1px solid ${D.line}`, padding:`0 ${mob?"4%":"5%"}`, overflowX:"auto", WebkitOverflowScrolling:"touch" }}>
+        <div style={{ display:"flex", minWidth:"fit-content" }}>
+          {TABS.map(t=>(
+            <button key={t.k} onClick={()=>setTab(t.k)} style={{ padding:"13px 16px", background:"none", border:"none", borderBottom:`2.5px solid ${tab===t.k?D.brand:"transparent"}`, color:tab===t.k?D.ink:D.muted, fontWeight:tab===t.k?700:500, fontSize:13, cursor:"pointer", whiteSpace:"nowrap", WebkitTapHighlightColor:"transparent" }}>{t.l}</button>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ maxWidth:1000, margin:"0 auto", padding:`2rem ${mob?"4%":"5%"} 6rem` }}>
+
+        {/* ── OVERVIEW ── */}
+        {tab==="overview"&&(
+          <>
+            <h2 style={{ fontSize:mob?18:22, fontWeight:700, letterSpacing:"-0.4px", marginBottom:22 }}>Platform Overview</h2>
+            <div style={{ display:"grid", gridTemplateColumns:mob?"1fr 1fr":"repeat(4,1fr)", gap:12, marginBottom:28 }}>
+              {[
+                { l:"Total Listings", v:listings.length, c:D.ink },
+                { l:"Live Listings",  v:approved.length, c:D.greenTx },
+                { l:"Pending Review", v:pending.length,  c:D.amberD },
+                { l:"Total Users",    v:users.length,    c:D.blueTx },
+              ].map(s=>(
+                <div key={s.l} style={{ background:D.white, border:`1px solid ${D.line}`, borderRadius:D.rL, padding:"18px 20px" }}>
+                  <div style={{ fontSize:34, fontWeight:800, color:s.c, letterSpacing:"-1.5px", lineHeight:1, marginBottom:6 }}>{s.v}</div>
+                  <div style={{ fontSize:12, color:D.muted, fontWeight:500 }}>{s.l}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display:"grid", gridTemplateColumns:mob?"1fr":"1fr 1fr", gap:12 }}>
+              {[
+                { l:"Landlord Accounts",  v:agents.length,   c:D.amberD },
+                { l:"Student Accounts",   v:students.length, c:D.blueTx },
+                { l:"Available Listings", v:approved.filter(l=>l.available).length, c:D.greenTx },
+                { l:"Rejected Listings",  v:rejected.length, c:D.redTx },
+              ].map(s=>(
+                <div key={s.l} style={{ background:D.white, border:`1px solid ${D.line}`, borderRadius:D.rL, padding:"16px 20px", display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+                  <span style={{ fontSize:14, color:D.body, fontWeight:500 }}>{s.l}</span>
+                  <span style={{ fontSize:22, fontWeight:800, color:s.c, letterSpacing:"-0.5px" }}>{s.v}</span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {/* ── PENDING APPROVALS ── */}
+        {tab==="pending"&&(
+          <>
+            <h2 style={{ fontSize:mob?18:22, fontWeight:700, letterSpacing:"-0.4px", marginBottom:6 }}>Pending Approvals</h2>
+            <p style={{ fontSize:14, color:D.muted, marginBottom:24 }}>Review submitted listings before they go live to students.</p>
+            {pending.length===0
+              ?<div style={{ background:D.white, border:`1px solid ${D.line}`, borderRadius:D.rL, padding:"4rem 2rem", textAlign:"center" }}>
+                  <div style={{ fontWeight:700, fontSize:16, color:D.ink, marginBottom:6 }}>No pending listings</div>
+                  <p style={{ fontSize:13, color:D.muted }}>All submitted listings have been reviewed.</p>
+                </div>
+              :<div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+                  {pending.map(l=>(
+                    <div key={l.id} style={{ background:D.white, border:`1.5px solid ${D.amber}55`, borderRadius:D.rL, padding:mob?"16px":"20px", boxShadow:"0 2px 8px rgba(240,165,0,0.06)" }}>
+                      <div style={{ display:"flex", gap:14, alignItems:"flex-start", flexDirection:mob?"column":"row" }}>
+                        <div style={{ width:56, height:56, borderRadius:12, background:`rgb(${l.hue})`, flexShrink:0, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:700, fontSize:22, fontStyle:"italic", color:"rgba(0,0,0,0.2)" }}>
+                          {l.agentName.split(" ").pop()[0]}
+                        </div>
+                        <div style={{ flex:1, minWidth:0 }}>
+                          <div style={{ display:"flex", gap:7, flexWrap:"wrap", marginBottom:6, alignItems:"center" }}>
+                            <span style={{ fontWeight:700, fontSize:16 }}>{l.title}</span>
+                            <Tag>{l.type}</Tag>
+                            <Tag c="amber">Pending Review</Tag>
+                          </div>
+                          <div style={{ fontSize:13, color:D.muted, marginBottom:8 }}>
+                            {l.address}, {l.area} · {l.distance} min walk · <strong style={{ color:D.ink }}>{fmtPrice(l.price)}/yr</strong> · {l.rooms} room{l.rooms>1?"s":""}
+                          </div>
+                          <div style={{ fontSize:13, color:D.body, lineHeight:1.6, marginBottom:10 }}>{l.desc}</div>
+                          <div style={{ display:"flex", gap:6, flexWrap:"wrap", marginBottom:12 }}>
+                            {l.amenities.map(a=><Tag key={a}>{a}</Tag>)}
+                          </div>
+                          <div style={{ background:D.bg, borderRadius:D.r, padding:"10px 14px", fontSize:13, color:D.body, marginBottom:14 }}>
+                            <strong>Submitted by:</strong> {l.agentName} · WhatsApp: +{l.whatsapp}
+                          </div>
+                          <div style={{ display:"flex", gap:10, flexWrap:"wrap" }}>
+                            <Btn v="success" onClick={()=>approve(l.id)} style={{ flex:1, minWidth:120 }}>Approve & Publish</Btn>
+                            <Btn v="danger"  onClick={()=>reject(l.id)}  style={{ flex:1, minWidth:100 }}>Reject</Btn>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+            }
+          </>
+        )}
+
+        {/* ── ALL LISTINGS ── */}
+        {tab==="listings"&&(
+          <>
+            <h2 style={{ fontSize:mob?18:22, fontWeight:700, letterSpacing:"-0.4px", marginBottom:22 }}>All Listings</h2>
+            <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+              {listings.map(l=>(
+                <div key={l.id} style={{ background:D.white, border:`1px solid ${D.line}`, borderRadius:D.rL, padding:mob?"13px":"15px 20px" }}>
+                  <div style={{ display:"flex", alignItems:mob?"flex-start":"center", gap:14, flexWrap:mob?"wrap":"nowrap" }}>
+                    <div style={{ width:44, height:44, borderRadius:9, background:`rgb(${l.hue})`, flexShrink:0, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:700, fontSize:17, fontStyle:"italic", color:"rgba(0,0,0,0.2)" }}>
+                      {l.agentName.split(" ").pop()[0]}
+                    </div>
+                    <div style={{ flex:1, minWidth:0 }}>
+                      <div style={{ display:"flex", gap:6, flexWrap:"wrap", marginBottom:4, alignItems:"center" }}>
+                        <span style={{ fontWeight:700, fontSize:14 }}>{l.title}</span>
+                        <Tag>{l.type}</Tag>
+                        <Tag c={l.status==="approved"?(l.available?"green":"red"):l.status==="pending"?"amber":"red"}>
+                          {l.status==="approved"?(l.available?"Live · Available":"Live · Taken"):l.status==="pending"?"Pending":"Rejected"}
+                        </Tag>
+                        {l.verified&&<Tag c="blue">Verified</Tag>}
+                      </div>
+                      <div style={{ fontSize:12, color:D.muted }}>{l.agentName} · {l.area} · {fmtPrice(l.price)}/yr</div>
+                    </div>
+                    <div style={{ display:"flex", gap:8, flexShrink:0, marginLeft:mob?"auto":0 }}>
+                      {l.status==="pending"&&<><Btn v="success" sz="sm" onClick={()=>approve(l.id)}>Approve</Btn><Btn v="danger" sz="sm" onClick={()=>reject(l.id)}>Reject</Btn></>}
+                      {l.status==="rejected"&&<Btn v="soft" sz="sm" onClick={()=>restore(l.id)}>Restore</Btn>}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {/* ── USERS ── */}
+        {tab==="users"&&(
+          <>
+            <h2 style={{ fontSize:mob?18:22, fontWeight:700, letterSpacing:"-0.4px", marginBottom:22 }}>All Users</h2>
+            <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+              {users.map(u=>(
+                <div key={u.id} style={{ background:D.white, border:`1px solid ${D.line}`, borderRadius:D.rL, padding:mob?"13px":"14px 20px", display:"flex", alignItems:"center", gap:13 }}>
+                  <div style={{ width:38, height:38, borderRadius:"50%", background:u.role==="agent"?D.amberBg:D.blueBg, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:700, fontSize:15, color:u.role==="agent"?D.amberD:D.blueTx, flexShrink:0 }}>
+                    {u.name[0]}
+                  </div>
+                  <div style={{ flex:1, minWidth:0 }}>
+                    <div style={{ display:"flex", gap:7, flexWrap:"wrap", alignItems:"center", marginBottom:3 }}>
+                      <span style={{ fontWeight:700, fontSize:14 }}>{u.name}</span>
+                      <Tag c={u.role==="agent"?"amber":"blue"}>{u.role==="agent"?"Landlord":"Student"}</Tag>
+                    </div>
+                    <div style={{ fontSize:12, color:D.muted }}>{u.phone} · Joined {u.joined}{u.role==="agent"?` · ${u.listings} listing${u.listings!==1?"s":""}`:""}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   ROOT APP
+═══════════════════════════════════════════════════════════ */
+export default function App() {
+  const [page,    setPage]    = useState("home");   // home | auth | app | admin
+  const [auth,    setAuth]    = useState("role");   // role | student | agent | login
+  const [user,    setUser]    = useState(null);
+  const [screen,  setScreen]  = useState("browse"); // browse | detail | dashboard | list | edit
+  const [detail,  setDetail]  = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [data,    setData]    = useState(SEED_LISTINGS);
+  const [users]               = useState(SEED_USERS);
+  const [adminIn, setAdminIn] = useState(false);
+
+  /* Secret admin route via URL hash — #admin */
+  useEffect(() => {
+    const check = () => {
+      if (window.location.hash === "#admin") setPage("admin");
+    };
+    window.addEventListener("hashchange", check);
+    check();
+    return () => window.removeEventListener("hashchange", check);
+  }, []);
+
+  /* Always go to public homepage — also used by Logo in all screens */
+  const goHome = useCallback(() => {
+    setPage("home");
+    setUser(null);
+    setAdminIn(false);
+    if (window.location.hash) window.location.hash = "";
+  }, []);
+
+  const goAuth = step => { setAuth(step); setPage("auth"); };
+
+  const login = useCallback(u => {
+    setUser(u);
+    setPage("app");
+    setScreen(u.role === "agent" ? "dashboard" : "browse");
+  }, []);
+
+  const logout = useCallback(() => {
+    setUser(null);
+    setPage("home");
+  }, []);
+
+  const saveListing = useCallback(l => {
+    setData(p => {
+      const exists = p.find(x => x.id === l.id);
+      return exists ? p.map(x => x.id === l.id ? l : x) : [...p, l];
+    });
+    setTimeout(() => setScreen("dashboard"), 400);
+  }, []);
+
+  return (
+    <>
+      <style>{GCSS}</style>
+
+      {page === "home" && (
+        <Homepage
+          onStudent={()=>goAuth("student")}
+          onLandlord={()=>goAuth("agent")}
+          onLogin={()=>goAuth("login")}
+          onHome={goHome}
+        />
+      )}
+
+      {page === "auth" && (
+        <>
+          {auth==="role"    && <RoleScreen    onSelect={r=>setAuth(r)} onHome={goHome}/>}
+          {auth==="student" && <StudentRegister onDone={login} onBack={()=>setAuth("role")} onHome={goHome}/>}
+          {auth==="agent"   && <AgentRegister   onDone={login} onBack={()=>setAuth("role")} onHome={goHome}/>}
+          {auth==="login"   && <LoginScreen      onDone={login} onBack={()=>setAuth("role")} onHome={goHome}/>}
+        </>
+      )}
+
+      {page === "app" && user && (
+        <>
+          <MainNav
+            user={user}
+            screen={screen}
+            onHome={goHome}
+            onBrowse={()=>setScreen("browse")}
+            onDashboard={()=>setScreen("dashboard")}
+            onAdd={()=>{ setEditing(null); setScreen("list"); }}
+            onLogout={logout}
+          />
+          {screen==="browse"    && <BrowseScreen listings={data} onOpen={l=>{ setDetail(l); setScreen("detail"); }}/>}
+          {screen==="detail"    && detail && <DetailScreen l={detail} onBack={()=>setScreen("browse")}/>}
+          {screen==="dashboard" && user.role==="agent" && <AgentDashboard user={user} listings={data} onAdd={()=>{ setEditing(null); setScreen("list"); }} onEdit={l=>{ setEditing(l); setScreen("edit"); }}/>}
+          {screen==="list"      && <ListingForm user={user} listing={null}    onSave={saveListing} onBack={()=>setScreen(user.role==="agent"?"dashboard":"browse")}/>}
+          {screen==="edit"      && editing && <ListingForm user={user} listing={editing} onSave={saveListing} onBack={()=>setScreen("dashboard")}/>}
+        </>
+      )}
+
+      {page === "admin" && (
+        !adminIn
+          ? <AdminLogin onLogin={()=>setAdminIn(true)} onHome={goHome}/>
+          : <AdminPanel listings={data} users={users} setListings={setData} onLogout={()=>{ setAdminIn(false); setPage("home"); }} onHome={goHome}/>
+      )}
+    </>
+  );
+}
